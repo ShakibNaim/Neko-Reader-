@@ -76,8 +76,7 @@ fun SettingsBottomSheet(
     onSelectGridColumns: (Int) -> Unit,
     onAddFolder: () -> Unit,
     onRemoveFolder: (String) -> Unit,
-    onRebuildCoverCache: () -> Unit,
-    onAddDemoShelf: () -> Unit
+    onRebuildCoverCache: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -360,26 +359,6 @@ fun SettingsBottomSheet(
                                     text = "Add Folder",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = palette.accent
-                                )
-                            }
-                        }
-
-                        if (folders.none { it.uriString == "demo://shelf" }) {
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(palette.glassFillTop)
-                                    .border(1.dp, palette.glassBorderSubtle, RoundedCornerShape(16.dp))
-                                    .clickable(role = Role.Button, onClick = onAddDemoShelf)
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    .testTag("settings_add_demo"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Demo CBZ",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = palette.textPrimary
                                 )
                             }
                         }

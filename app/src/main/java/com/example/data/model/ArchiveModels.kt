@@ -62,8 +62,7 @@ data class ComicBook(
     val chapters: List<ComicChapter> = emptyList(),
     val currentPage: Int = 0,
     val lastReadAtMs: Long = 0L,
-    val isMangaHint: Boolean = false,
-    val isSamplePreview: Boolean = false
+    val isMangaHint: Boolean = false
 ) {
     val progressFraction: Float
         get() = if (pageCount <= 1) {

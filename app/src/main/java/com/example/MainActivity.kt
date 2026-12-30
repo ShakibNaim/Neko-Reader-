@@ -62,7 +62,6 @@ class MainActivity : ComponentActivity() {
                             onAddFolderClick = { folderPickerLauncher.launch(null) },
                             onRescanClick = viewModel::rescanLibrary,
                             onOpenSettingsClick = { showSettingsSheet = true },
-                            onLoadDemoShelfClick = viewModel::loadDemoCbzShelf,
                             onBookClick = viewModel::openBook,
                             onToggleSmartSort = {
                                 viewModel.setSmartSeriesSorting(!uiState.settings.smartSeriesSorting)
@@ -100,10 +99,6 @@ class MainActivity : ComponentActivity() {
                         onRebuildCoverCache = {
                             showSettingsSheet = false
                             viewModel.clearCoverCache()
-                        },
-                        onAddDemoShelf = {
-                            showSettingsSheet = false
-                            viewModel.loadDemoCbzShelf()
                         }
                     )
                 }

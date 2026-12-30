@@ -103,7 +103,6 @@ fun LibraryScreen(
     onAddFolderClick: () -> Unit,
     onRescanClick: () -> Unit,
     onOpenSettingsClick: () -> Unit,
-    onLoadDemoShelfClick: () -> Unit,
     onBookClick: (ComicBook) -> Unit,
     onToggleSmartSort: () -> Unit,
     modifier: Modifier = Modifier
@@ -364,7 +363,6 @@ fun LibraryScreen(
                         EmptyLibraryView(
                             isScanning = state.scanStatus.isScanning,
                             onAddFolderClick = onAddFolderClick,
-                            onLoadDemoShelfClick = onLoadDemoShelfClick,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .navigationBarsPadding()
@@ -868,7 +866,6 @@ private fun GlassCircleIconButton(
 private fun EmptyLibraryView(
     isScanning: Boolean,
     onAddFolderClick: () -> Unit,
-    onLoadDemoShelfClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
@@ -949,32 +946,6 @@ private fun EmptyLibraryView(
                         text = stringResource(R.string.action_add_folder),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                OutlinedButton(
-                    onClick = onLoadDemoShelfClick,
-                    enabled = !isScanning,
-                    shape = RoundedCornerShape(24.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, palette.glassBorderTop),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.textPrimary),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("load_demo_shelf_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Try Demo CBZ Shelf",
-                        style = MaterialTheme.typography.labelLarge
                     )
                 }
 

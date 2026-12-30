@@ -9,14 +9,10 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: neko-reader-release-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build-and-release:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -31,10 +27,9 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Accept Android SDK licenses (using pre-installed runner SDK)
+      - name: Accept Android SDK licenses
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          echo "Using ANDROID_HOME=$SDK_DIR"
           if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
             timeout 60 bash -c "yes | \"$SDK_DIR/cmdline-tools/latest/bin/sdkmanager\" --licenses > /dev/null 2>&1" || true
           fi

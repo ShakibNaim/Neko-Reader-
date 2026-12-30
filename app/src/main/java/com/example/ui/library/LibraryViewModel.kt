@@ -141,13 +141,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun loadDemoCbzShelf() {
-        viewModelScope.launch {
-            repository.addDemoShelf()
-            _toastMessage.value = "Created 4 real demo CBZ files with Smart Series sorting"
-        }
-    }
-
     fun clearCoverCache() {
         viewModelScope.launch {
             repository.clearCoverCacheAndRebuild()

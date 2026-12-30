@@ -61,11 +61,17 @@ class LibraryRepository(private val context: Context) {
                 val root = JSONObject(indexFile.readText(Charsets.UTF_8))
                 val folderList = mutableListOf<LibraryFolder>()
                 val foldersJson = root.optJSONArray("folders") ?: JSONArray()
+                var hadLegacyDemo = false
                 for (i in 0 until foldersJson.length()) {
                     val obj = foldersJson.getJSONObject(i)
+                    val uri = obj.getString("uri")
+                    if (uri == "demo://shelf") {
+                        hadLegacyDemo = true
+                        continue
+                    }
                     folderList.add(
                         LibraryFolder(
-                            uriString = obj.getString("uri"),
+                            uriString = uri,
                             displayName = obj.optString("name", "Comic Folder"),
                             addedAtMs = obj.optLong("addedAt", 0L),
                             bookCount = obj.optInt("bookCount", 0)
@@ -112,11 +118,17 @@ class LibraryRepository(private val context: Context) {
                         )
                     }
 
+                    val folderUri = obj.optString("folderUri", "")
+                    if (folderUri == "demo://shelf" || obj.optBoolean("isSample", false)) {
+                        hadLegacyDemo = true
+                        continue
+                    }
+
                     loadedBooks.add(
                         ComicBook(
                             id = id,
                             uriString = obj.getString("uri"),
-                            folderUriString = obj.optString("folderUri", ""),
+                            folderUriString = folderUri,
                             fileName = obj.getString("fileName"),
                             displayTitle = obj.optString("displayTitle", obj.getString("fileName")),
                             format = format,
@@ -129,16 +141,24 @@ class LibraryRepository(private val context: Context) {
                             chapters = chapters,
                             currentPage = progress?.currentPage ?: obj.optInt("currentPage", 0),
                             lastReadAtMs = progress?.lastReadAtMs ?: obj.optLong("lastReadAt", 0L),
-                            isMangaHint = obj.optBoolean("isMangaHint", false),
-                            isSamplePreview = obj.optBoolean("isSample", false)
+                            isMangaHint = obj.optBoolean("isMangaHint", false)
                         )
                     )
+                }
+
+                // Clean up any leftover demo archive folder on disk
+                val legacyDemoDir = File(context.filesDir, "demo_shelf")
+                if (legacyDemoDir.exists()) {
+                    runCatching { legacyDemoDir.deleteRecursively() }
                 }
 
                 val clustered = SmartSeriesEngine.clusterAndSort(loadedBooks)
                 val countByFolder = clustered.groupingBy { it.folderUriString }.eachCount()
                 _folders.value = folderList.map { it.copy(bookCount = countByFolder[it.uriString] ?: 0) }
                 _books.value = clustered
+                if (hadLegacyDemo) {
+                    runCatching { indexFile.writeText(buildIndexJson().toString(), Charsets.UTF_8) }
+                }
             }
         }
     }
@@ -165,42 +185,15 @@ class LibraryRepository(private val context: Context) {
     }
 
     suspend fun removeFolder(folderUriString: String) = withContext(Dispatchers.IO) {
-        if (folderUriString != "demo://shelf") {
-            runCatching {
-                context.contentResolver.releasePersistableUriPermission(
-                    Uri.parse(folderUriString),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(
+                Uri.parse(folderUriString),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
         }
         _folders.value = _folders.value.filterNot { it.uriString == folderUriString }
         _books.value = _books.value.filterNot { it.folderUriString == folderUriString }
         persistIndex()
-    }
-
-    suspend fun addDemoShelf() = withContext(Dispatchers.IO) {
-        _scanStatus.value = ScanStatus(isScanning = true, phaseLabel = "Creating demo CBZ shelf…")
-        try {
-            val demoBooks = SampleShelfGenerator.createDemoCbzShelf(context)
-            val demoFolder = LibraryFolder(
-                uriString = "demo://shelf",
-                displayName = "Demo CBZ Shelf",
-                addedAtMs = System.currentTimeMillis(),
-                bookCount = demoBooks.size
-            )
-            if (_folders.value.none { it.uriString == demoFolder.uriString }) {
-                _folders.value = _folders.value + demoFolder
-            }
-
-            val existingNonDemo = _books.value.filterNot { it.folderUriString == "demo://shelf" }
-            val merged = mergeBooksWithExisting(existingNonDemo, demoBooks)
-            _books.value = SmartSeriesEngine.clusterAndSort(merged)
-            persistIndex()
-
-            extractMissingCoversAndMetadata(demoBooks.map { it.id }.toSet())
-        } finally {
-            _scanStatus.value = ScanStatus(isScanning = false)
-        }
     }
 
     suspend fun rescanAllFolders(): Int = withContext(Dispatchers.IO) {
@@ -217,12 +210,8 @@ class LibraryRepository(private val context: Context) {
             val discovered = mutableListOf<ComicBook>()
 
             for (folder in currentFolders) {
-                if (folder.uriString == "demo://shelf") {
-                    discovered.addAll(SampleShelfGenerator.createDemoCbzShelf(context))
-                } else {
-                    val found = scanTreeRecursively(Uri.parse(folder.uriString), folder.uriString)
-                    discovered.addAll(found)
-                }
+                val found = scanTreeRecursively(Uri.parse(folder.uriString), folder.uriString)
+                discovered.addAll(found)
             }
 
             val merged = discovered.map { fresh ->
@@ -440,18 +429,6 @@ class LibraryRepository(private val context: Context) {
         return result
     }
 
-    private fun mergeBooksWithExisting(existing: List<ComicBook>, incoming: List<ComicBook>): List<ComicBook> {
-        val byId = existing.associateBy { it.id }.toMutableMap()
-        incoming.forEach { book ->
-            val progress = readingProgressMap[book.id]
-            byId[book.id] = book.copy(
-                currentPage = progress?.currentPage ?: book.currentPage,
-                lastReadAtMs = progress?.lastReadAtMs ?: book.lastReadAtMs
-            )
-        }
-        return byId.values.toList()
-    }
-
     private fun resolveFolderDisplayName(treeUri: Uri): String {
         val raw = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull().orEmpty()
         return raw.substringAfterLast(':').substringAfterLast('/').ifBlank { "Local Folder" }
@@ -460,76 +437,79 @@ class LibraryRepository(private val context: Context) {
     private suspend fun persistIndex() {
         ioMutex.withLock {
             runCatching {
-                val root = JSONObject()
-
-                val foldersJson = JSONArray()
-                _folders.value.forEach { folder ->
-                    foldersJson.put(
-                        JSONObject().apply {
-                            put("uri", folder.uriString)
-                            put("name", folder.displayName)
-                            put("addedAt", folder.addedAtMs)
-                            put("bookCount", folder.bookCount)
-                        }
-                    )
-                }
-                root.put("folders", foldersJson)
-
-                val progressJson = JSONObject()
-                readingProgressMap.forEach { (id, entry) ->
-                    progressJson.put(
-                        id,
-                        JSONObject().apply {
-                            put("page", entry.currentPage)
-                            put("readAt", entry.lastReadAtMs)
-                            put("pageCount", entry.pageCount)
-                        }
-                    )
-                }
-                root.put("progress", progressJson)
-
-                val booksJson = JSONArray()
-                _books.value.forEach { b ->
-                    val chaptersJson = JSONArray()
-                    b.chapters.forEach { ch ->
-                        chaptersJson.put(
-                            JSONObject().apply {
-                                put("title", ch.title)
-                                put("start", ch.startPageIndex)
-                                put("count", ch.pageCount)
-                            }
-                        )
-                    }
-                    booksJson.put(
-                        JSONObject().apply {
-                            put("id", b.id)
-                            put("uri", b.uriString)
-                            put("folderUri", b.folderUriString)
-                            put("fileName", b.fileName)
-                            put("displayTitle", b.displayTitle)
-                            put("format", b.format.name)
-                            put("size", b.fileSizeBytes)
-                            put("lastModified", b.lastModifiedMs)
-                            put("pageCount", b.pageCount)
-                            put("coverPath", b.coverPath ?: "")
-                            put("metaSeries", b.metadataSeries ?: "")
-                            put("metaNumber", b.metadataNumber ?: "")
-                            put("chapters", chaptersJson)
-                            put("currentPage", b.currentPage)
-                            put("lastReadAt", b.lastReadAtMs)
-                            put("isMangaHint", b.isMangaHint)
-                            put("isSample", b.isSamplePreview)
-                        }
-                    )
-                }
-                root.put("books", booksJson)
-
+                val root = buildIndexJson()
                 val temp = File(indexFile.parentFile, "${indexFile.name}.tmp")
                 temp.writeText(root.toString(), Charsets.UTF_8)
                 if (indexFile.exists()) indexFile.delete()
                 temp.renameTo(indexFile)
             }
         }
+    }
+
+    private fun buildIndexJson(): JSONObject {
+        val root = JSONObject()
+
+        val foldersJson = JSONArray()
+        _folders.value.forEach { folder ->
+            foldersJson.put(
+                JSONObject().apply {
+                    put("uri", folder.uriString)
+                    put("name", folder.displayName)
+                    put("addedAt", folder.addedAtMs)
+                    put("bookCount", folder.bookCount)
+                }
+            )
+        }
+        root.put("folders", foldersJson)
+
+        val progressJson = JSONObject()
+        readingProgressMap.forEach { (id, entry) ->
+            progressJson.put(
+                id,
+                JSONObject().apply {
+                    put("page", entry.currentPage)
+                    put("readAt", entry.lastReadAtMs)
+                    put("pageCount", entry.pageCount)
+                }
+            )
+        }
+        root.put("progress", progressJson)
+
+        val booksJson = JSONArray()
+        _books.value.forEach { b ->
+            val chaptersJson = JSONArray()
+            b.chapters.forEach { ch ->
+                chaptersJson.put(
+                    JSONObject().apply {
+                        put("title", ch.title)
+                        put("start", ch.startPageIndex)
+                        put("count", ch.pageCount)
+                    }
+                )
+            }
+            booksJson.put(
+                JSONObject().apply {
+                    put("id", b.id)
+                    put("uri", b.uriString)
+                    put("folderUri", b.folderUriString)
+                    put("fileName", b.fileName)
+                    put("displayTitle", b.displayTitle)
+                    put("format", b.format.name)
+                    put("size", b.fileSizeBytes)
+                    put("lastModified", b.lastModifiedMs)
+                    put("pageCount", b.pageCount)
+                    put("coverPath", b.coverPath ?: "")
+                    put("metaSeries", b.metadataSeries ?: "")
+                    put("metaNumber", b.metadataNumber ?: "")
+                    put("chapters", chaptersJson)
+                    put("currentPage", b.currentPage)
+                    put("lastReadAt", b.lastReadAtMs)
+                    put("isMangaHint", b.isMangaHint)
+                }
+            )
+        }
+        root.put("books", booksJson)
+        return root
     }
 
     private fun sha1(input: String): String {
