@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Cached
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LinearScale
+import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,6 +76,8 @@ fun SettingsBottomSheet(
     onToggleMangaRtl: (Boolean) -> Unit,
     onToggleThinProgressLine: (Boolean) -> Unit,
     onToggleSmartSort: (Boolean) -> Unit,
+    onToggleIgnoreArticles: (Boolean) -> Unit,
+    onSelectSortAscending: (Boolean) -> Unit,
     onSelectGridColumns: (Int) -> Unit,
     onAddFolder: () -> Unit,
     onRemoveFolder: (String) -> Unit,
@@ -233,6 +238,45 @@ fun SettingsBottomSheet(
                         checked = settings.smartSeriesSorting,
                         onCheckedChange = onToggleSmartSort,
                         testTag = "switch_smart_sort"
+                    )
+                    HairlineDivider()
+                    SettingToggleRow(
+                        icon = Icons.Rounded.SortByAlpha,
+                        title = stringResource(R.string.settings_ignore_articles_title),
+                        subtitle = stringResource(R.string.settings_ignore_articles_desc),
+                        checked = settings.ignoreLeadingArticles,
+                        onCheckedChange = onToggleIgnoreArticles,
+                        testTag = "switch_ignore_articles"
+                    )
+                }
+            }
+
+            // Sort Direction selector (A -> Z / Z -> A)
+            SectionLabel(stringResource(R.string.settings_sort_order_title))
+            GlassCard(cornerRadius = 22.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SegmentedModeButton(
+                        label = stringResource(R.string.settings_sort_asc),
+                        icon = Icons.Rounded.ArrowUpward,
+                        selected = settings.sortAscending,
+                        onClick = { onSelectSortAscending(true) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_sort_asc")
+                    )
+                    SegmentedModeButton(
+                        label = stringResource(R.string.settings_sort_desc),
+                        icon = Icons.Rounded.ArrowDownward,
+                        selected = !settings.sortAscending,
+                        onClick = { onSelectSortAscending(false) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_sort_desc")
                     )
                 }
             }

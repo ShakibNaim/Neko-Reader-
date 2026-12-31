@@ -41,6 +41,54 @@ class SeekableZipArchive(private val channel: SeekableByteChannel) : Closeable {
         }
     }
 
+    /**
+     * Reads at most [maxBytes] of the uncompressed entry payload without inflating the whole file.
+     * Ideal for fast JPEG/PNG/WebP header dimension scanning.
+     */
+    fun getEntryPrefixBytes(entryName: String, maxBytes: Int): ByteArray {
+        val meta = entriesMap[entryName] ?: return ByteArray(0)
+        if (maxBytes <= 0) return ByteArray(0)
+        synchronized(channel) {
+            val localHeader = ByteBuffer.wrap(readExact(meta.localHeaderOffset, 30)).order(ByteOrder.LITTLE_ENDIAN)
+            if (localHeader.getInt(0) != LOCAL_FILE_HEADER_SIGNATURE) return ByteArray(0)
+            val nameLen = localHeader.getShort(26).toInt() and 0xFFFF
+            val extraLen = localHeader.getShort(28).toInt() and 0xFFFF
+            val dataOffset = meta.localHeaderOffset + 30L + nameLen + extraLen
+
+            val compLimit = meta.compressedSize.coerceAtLeast(0L)
+            if (compLimit == 0L) return ByteArray(0)
+
+            return when (meta.method) {
+                METHOD_STORED -> {
+                    val toRead = minOf(compLimit, maxBytes.toLong()).toInt()
+                    readExact(dataOffset, toRead)
+                }
+                METHOD_DEFLATED -> {
+                    val compToRead = minOf(compLimit, maxOf(maxBytes, 32 * 1024).toLong()).toInt()
+                    val compressed = readExact(dataOffset, compToRead)
+                    val inflater = Inflater(true)
+                    try {
+                        inflater.setInput(compressed)
+                        val out = ByteArray(maxBytes)
+                        var filled = 0
+                        while (filled < maxBytes && !inflater.finished()) {
+                            val count = inflater.inflate(out, filled, maxBytes - filled)
+                            if (count > 0) {
+                                filled += count
+                            } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                                break
+                            }
+                        }
+                        if (filled == out.size) out else out.copyOf(filled)
+                    } finally {
+                        inflater.end()
+                    }
+                }
+                else -> ByteArray(0)
+            }
+        }
+    }
+
     private fun readCentralDirectory(): List<ZipEntryMeta> {
         val fileSize = channel.size()
         if (fileSize < 22L) throw IOException("Invalid ZIP archive (too small)")
@@ -167,7 +215,36 @@ class SeekableZipArchive(private val channel: SeekableByteChannel) : Closeable {
         val inflater = Inflater(true) // nowrap = true for raw DEFLATE
         try {
             inflater.setInput(compressed)
-            val output = ByteArrayOutputStream(estimatedSize.coerceAtMost(8 * 1024 * 1024))
+            if (estimatedSize in 1..(24 * 1024 * 1024)) {
+                val direct = ByteArray(estimatedSize)
+                var total = 0
+                while (!inflater.finished() && total < direct.size) {
+                    val count = inflater.inflate(direct, total, direct.size - total)
+                    if (count > 0) {
+                        total += count
+                    } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                        break
+                    }
+                }
+                if (inflater.finished() || inflater.needsInput() || inflater.needsDictionary()) {
+                    return if (total == direct.size) direct else direct.copyOf(total)
+                }
+                // Rare case where ZIP header understated uncompressed size: drain remainder
+                val overflow = ByteArrayOutputStream(estimatedSize + 64 * 1024)
+                overflow.write(direct, 0, total)
+                val scratch = ByteArray(16 * 1024)
+                while (!inflater.finished()) {
+                    val count = inflater.inflate(scratch)
+                    if (count > 0) {
+                        overflow.write(scratch, 0, count)
+                    } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                        break
+                    }
+                }
+                return overflow.toByteArray()
+            }
+
+            val output = ByteArrayOutputStream(estimatedSize.coerceIn(1024, 8 * 1024 * 1024))
             val buffer = ByteArray(16 * 1024)
             while (!inflater.finished()) {
                 val count = inflater.inflate(buffer)

@@ -59,10 +59,16 @@ class ComicBookReader private constructor(
 
         data class Pdf(
             val pfd: ParcelFileDescriptor,
-            val renderer: PdfRenderer
+            val renderer: PdfRenderer,
+            var scratchArgb: Bitmap? = null,
+            val scratchCanvas: Canvas = Canvas()
         ) : Backend {
             override fun close() {
-                runCatching { renderer.close() }
+                synchronized(renderer) {
+                    scratchArgb?.let { if (!it.isRecycled) it.recycle() }
+                    scratchArgb = null
+                    runCatching { renderer.close() }
+                }
                 runCatching { pfd.close() }
             }
         }
@@ -100,8 +106,8 @@ class ComicBookReader private constructor(
         if (pageIndex !in 0 until pageCount) return null
         val safeWidth = targetWidthPx.coerceIn(240, 2200)
 
-        return when (val b = backend) {
-            is Backend.Pdf -> decodePdfPage(b.renderer, pageIndex, safeWidth)
+        val decoded = when (val b = backend) {
+            is Backend.Pdf -> decodePdfPage(b, pageIndex, safeWidth)
             is Backend.Zip -> {
                 val bytes = b.archive.getEntryBytes(b.imageEntries[pageIndex])
                 decodeSampledBitmap(bytes, safeWidth)
@@ -123,32 +129,88 @@ class ComicBookReader private constructor(
                 decodeSampledBitmap(out.toByteArray(), safeWidth)
             }
         }
+        // Pre-warm GPU/pixel cache off the UI thread to prevent first-draw frame hitches
+        if (decoded != null && !decoded.isRecycled) {
+            runCatching { decoded.prepareToDraw() }
+        }
+        return decoded
     }
 
     /**
-     * Returns raw aspect ratio (width / height) of a PDF page when available without full decode.
+     * Returns raw aspect ratio (width / height) of a page without decoding full pixel data.
      */
     fun getPageAspectRatio(pageIndex: Int): Float? {
-        val b = backend as? Backend.Pdf ?: return null
         if (pageIndex !in 0 until pageCount) return null
-        return synchronized(b.renderer) {
-            b.renderer.openPage(pageIndex).use { page ->
-                if (page.height > 0) page.width.toFloat() / page.height.toFloat() else null
+        return when (val b = backend) {
+            is Backend.Pdf -> synchronized(b.renderer) {
+                runCatching {
+                    b.renderer.openPage(pageIndex).use { page ->
+                        if (page.height > 0) (page.width.toFloat() / page.height.toFloat()).coerceIn(0.25f, 3.0f) else null
+                    }
+                }.getOrNull()
             }
+            is Backend.Zip -> runCatching {
+                val prefix = b.archive.getEntryPrefixBytes(b.imageEntries[pageIndex], HEADER_PREFIX_BYTES)
+                ImageHeaderParser.parseAspectRatio(prefix)
+            }.getOrNull()
+            is Backend.Tar -> runCatching {
+                val prefix = b.archive.getEntryPrefixBytes(b.imageEntries[pageIndex], HEADER_PREFIX_BYTES)
+                ImageHeaderParser.parseAspectRatio(prefix)
+            }.getOrNull()
+            else -> null
         }
     }
 
-    private fun decodePdfPage(renderer: PdfRenderer, pageIndex: Int, targetWidthPx: Int): Bitmap? {
-        return synchronized(renderer) {
-            renderer.openPage(pageIndex).use { page ->
+    /**
+     * Scans lightweight page bounds/headers in small batches so unloaded placeholders lock
+     * exact heights and never cause vertical scroll jumps when pages finish decoding.
+     */
+    fun scanPageAspectRatios(
+        isCancelled: () -> Boolean,
+        onBatch: (Map<Int, Float>) -> Unit
+    ) {
+        val batch = HashMap<Int, Float>(24)
+        for (i in 0 until pageCount) {
+            if (isCancelled()) return
+            val ratio = getPageAspectRatio(i)
+            if (ratio != null) {
+                batch[i] = ratio
+            }
+            if (batch.size >= 16) {
+                onBatch(HashMap(batch))
+                batch.clear()
+            }
+        }
+        if (batch.isNotEmpty() && !isCancelled()) {
+            onBatch(HashMap(batch))
+        }
+    }
+
+    private fun decodePdfPage(pdf: Backend.Pdf, pageIndex: Int, targetWidthPx: Int): Bitmap? {
+        return synchronized(pdf.renderer) {
+            pdf.renderer.openPage(pageIndex).use { page ->
                 val aspect = if (page.width > 0) page.height.toFloat() / page.width.toFloat() else 1.45f
                 val outWidth = targetWidthPx
-                val outHeight = (outWidth * aspect).roundToInt().coerceIn(240, 4200)
-                val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
-                // White canvas so transparent PDF pages render crisply in Dark & AMOLED modes
-                Canvas(bitmap).drawColor(Color.WHITE)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bitmap
+                val outHeight = (outWidth * aspect).roundToInt().coerceIn(240, MAX_TEXTURE_HEIGHT_PX)
+
+                // PdfRenderer strictly requires ARGB_8888; reuse one scratch buffer across pages
+                // to avoid heavy per-page ARGB_8888 allocations, then store compact RGB_565 in cache.
+                val scratch = pdf.scratchArgb?.takeIf {
+                    !it.isRecycled && it.width == outWidth && it.height == outHeight
+                } ?: run {
+                    pdf.scratchArgb?.let { if (!it.isRecycled) it.recycle() }
+                    Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888).also {
+                        pdf.scratchArgb = it
+                    }
+                }
+                pdf.scratchCanvas.setBitmap(scratch)
+                pdf.scratchCanvas.drawColor(Color.WHITE)
+                page.render(scratch, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                val compact = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.RGB_565)
+                val outCanvas = Canvas(compact)
+                outCanvas.drawBitmap(scratch, 0f, 0f, null)
+                compact
             }
         }
     }
@@ -313,9 +375,12 @@ class ComicBookReader private constructor(
             )
         }
 
+        private const val HEADER_PREFIX_BYTES = 64 * 1024
+        private const val MAX_TEXTURE_HEIGHT_PX = 4096
+
         /**
-         * Fast two-pass sampled Bitmap decoder that targets [targetWidthPx] to stay lean in RAM
-         * while preserving crisp manga ink and halftone clarity.
+         * Fast single-pass sampled Bitmap decoder targeting [targetWidthPx] in compact RGB_565
+         * without creating unnecessary intermediate scaled bitmap copies.
          */
         fun decodeSampledBitmap(bytes: ByteArray, targetWidthPx: Int): Bitmap? {
             if (bytes.isEmpty()) return null
@@ -330,18 +395,38 @@ class ComicBookReader private constructor(
                 sampleSize *= 2
             }
 
+            // Cap height safely below common GPU max texture sizes (4096px)
+            val sampledW = max(1, srcW / sampleSize)
+            val sampledH = max(1, srcH / sampleSize)
+            val maxHeightScale = if (sampledH > MAX_TEXTURE_HEIGHT_PX) {
+                MAX_TEXTURE_HEIGHT_PX.toFloat() / sampledH.toFloat()
+            } else 1f
+            val effectiveTargetW = (targetWidthPx.coerceAtMost((sampledW * maxHeightScale).roundToInt())).coerceAtLeast(1)
+
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.RGB_565
+                if (sampledW > effectiveTargetW * 1.15f) {
+                    inScaled = true
+                    inDensity = sampledW
+                    inTargetDensity = effectiveTargetW
+                }
             }
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                ?: return null
+            val decoded = runCatching {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            }.getOrNull() ?: run {
+                val fallback = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, fallback)
+            } ?: return null
 
-            // Scale down smoothly if still significantly wider than target
-            return if (decoded.width > (targetWidthPx * 1.35f)) {
-                val ratio = targetWidthPx.toFloat() / decoded.width.toFloat()
-                val newH = max(1, (decoded.height * ratio).roundToInt())
-                val scaled = Bitmap.createScaledBitmap(decoded, targetWidthPx, newH, true)
+            // Fallback safety cap only if an OEM decoder ignored inScaled on extremely tall strips
+            return if (decoded.height > MAX_TEXTURE_HEIGHT_PX) {
+                val ratio = MAX_TEXTURE_HEIGHT_PX.toFloat() / decoded.height.toFloat()
+                val newW = max(1, (decoded.width * ratio).roundToInt())
+                val scaled = Bitmap.createScaledBitmap(decoded, newW, MAX_TEXTURE_HEIGHT_PX, true)
                 if (scaled !== decoded) decoded.recycle()
                 scaled
             } else {

@@ -26,6 +26,8 @@ class SettingsDataStore(private val context: Context) {
         val MANGA_RTL = booleanPreferencesKey("manga_rtl")
         val THIN_PROGRESS_LINE = booleanPreferencesKey("thin_progress_line")
         val SMART_SERIES_SORT = booleanPreferencesKey("smart_series_sort")
+        val IGNORE_LEADING_ARTICLES = booleanPreferencesKey("ignore_leading_articles")
+        val SORT_ASCENDING = booleanPreferencesKey("sort_ascending")
         val GRID_COLUMNS = intPreferencesKey("grid_columns")
     }
 
@@ -43,6 +45,8 @@ class SettingsDataStore(private val context: Context) {
             mangaRtl = prefs[Keys.MANGA_RTL] ?: false,
             showThinProgressLine = prefs[Keys.THIN_PROGRESS_LINE] ?: true,
             smartSeriesSorting = prefs[Keys.SMART_SERIES_SORT] ?: true,
+            ignoreLeadingArticles = prefs[Keys.IGNORE_LEADING_ARTICLES] ?: true,
+            sortAscending = prefs[Keys.SORT_ASCENDING] ?: true,
             gridColumns = (prefs[Keys.GRID_COLUMNS] ?: 2).coerceIn(2, 4)
         )
     }
@@ -65,6 +69,14 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setSmartSeriesSorting(enabled: Boolean) {
         context.nekoSettingsDataStore.edit { it[Keys.SMART_SERIES_SORT] = enabled }
+    }
+
+    suspend fun setIgnoreLeadingArticles(enabled: Boolean) {
+        context.nekoSettingsDataStore.edit { it[Keys.IGNORE_LEADING_ARTICLES] = enabled }
+    }
+
+    suspend fun setSortAscending(ascending: Boolean) {
+        context.nekoSettingsDataStore.edit { it[Keys.SORT_ASCENDING] = ascending }
     }
 
     suspend fun setGridColumns(columns: Int) {

@@ -53,6 +53,7 @@ class CoverCacheManager(private val context: Context) {
                     chapters = book.chapters,
                     metadataSeries = book.metadataSeries,
                     metadataNumber = book.metadataNumber,
+                    metadataVolume = book.metadataVolume,
                     isMangaHint = book.isMangaHint
                 )
             }
@@ -75,6 +76,7 @@ class CoverCacheManager(private val context: Context) {
                         chapters = reader.chapters,
                         metadataSeries = reader.metadata?.series,
                         metadataNumber = reader.metadata?.number,
+                        metadataVolume = reader.metadata?.volume,
                         isMangaHint = reader.metadata?.isMangaRtl ?: false
                     )
                 }
@@ -85,6 +87,7 @@ class CoverCacheManager(private val context: Context) {
                     chapters = book.chapters,
                     metadataSeries = book.metadataSeries,
                     metadataNumber = book.metadataNumber,
+                    metadataVolume = book.metadataVolume,
                     isMangaHint = book.isMangaHint
                 )
             }
@@ -133,6 +136,7 @@ class CoverCacheManager(private val context: Context) {
         val chapters: List<com.example.data.model.ComicChapter>,
         val metadataSeries: String?,
         val metadataNumber: String?,
+        val metadataVolume: String? = null,
         val isMangaHint: Boolean
     )
 

@@ -15,6 +15,7 @@ object ComicInfoParser {
 
             var series: String? = null
             var number: String? = null
+            var volume: String? = null
             var title: String? = null
             var writer: String? = null
             var manga: String? = null
@@ -31,6 +32,7 @@ object ComicInfoParser {
                             when (currentTag?.lowercase()) {
                                 "series" -> if (series == null) series = text
                                 "number" -> if (number == null) number = text
+                                "volume" -> if (volume == null) volume = text
                                 "title" -> if (title == null) title = text
                                 "writer" -> if (writer == null) writer = text
                                 "manga" -> if (manga == null) manga = text
@@ -48,12 +50,13 @@ object ComicInfoParser {
                 else -> null
             }
 
-            if (series == null && number == null && title == null && writer == null && isRtl == null) {
+            if (series == null && number == null && volume == null && title == null && writer == null && isRtl == null) {
                 null
             } else {
                 ComicMetadata(
                     series = series,
                     number = number,
+                    volume = volume,
                     title = title,
                     writer = writer,
                     isMangaRtl = isRtl

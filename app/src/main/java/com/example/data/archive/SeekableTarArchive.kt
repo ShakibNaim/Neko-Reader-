@@ -42,6 +42,22 @@ class SeekableTarArchive(private val channel: SeekableByteChannel) : Closeable {
         }
     }
 
+    fun getEntryPrefixBytes(entryName: String, maxBytes: Int): ByteArray {
+        val meta = entriesMap[entryName] ?: return ByteArray(0)
+        val len = minOf(meta.size, maxBytes.toLong()).toInt()
+        if (len <= 0) return ByteArray(0)
+        synchronized(channel) {
+            val buf = ByteBuffer.allocate(len)
+            channel.position(meta.dataOffset)
+            while (buf.hasRemaining()) {
+                val read = channel.read(buf)
+                if (read < 0) break
+            }
+            val pos = buf.position()
+            return if (pos == len) buf.array() else buf.array().copyOf(pos)
+        }
+    }
+
     private fun indexEntries(): List<TarEntryMeta> {
         val fileSize = channel.size()
         val result = ArrayList<TarEntryMeta>(64)

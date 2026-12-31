@@ -50,10 +50,11 @@ class MainActivity : ComponentActivity() {
 
             NekoReaderTheme(themeMode = uiState.settings.themeMode) {
                 Crossfade(
-                    targetState = activeBook,
-                    animationSpec = tween(durationMillis = 220),
+                    targetState = activeBook?.id,
+                    animationSpec = tween(durationMillis = 200),
                     label = "screen_crossfade"
-                ) { book ->
+                ) { bookId ->
+                    val book = activeBook?.takeIf { it.id == bookId }
                     if (book == null) {
                         LibraryScreen(
                             state = uiState,
@@ -90,6 +91,8 @@ class MainActivity : ComponentActivity() {
                         onToggleMangaRtl = viewModel::setMangaRtl,
                         onToggleThinProgressLine = viewModel::setThinProgressLine,
                         onToggleSmartSort = viewModel::setSmartSeriesSorting,
+                        onToggleIgnoreArticles = viewModel::setIgnoreLeadingArticles,
+                        onSelectSortAscending = viewModel::setSortAscending,
                         onSelectGridColumns = viewModel::setGridColumns,
                         onAddFolder = {
                             showSettingsSheet = false

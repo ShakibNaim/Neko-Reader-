@@ -1,6 +1,5 @@
 package com.example.ui.reader
 
-import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -21,7 +20,6 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,7 +38,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -62,14 +59,12 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -78,10 +73,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -104,8 +99,8 @@ import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.LocalGlassPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -115,13 +110,14 @@ fun ReaderScreen(
     onBack: () -> Unit,
     onToggleReaderMode: (ReaderMode) -> Unit,
     onToggleMangaRtl: (Boolean) -> Unit,
-    onProgressChanged: (bookId: String, pageIndex: Int, pageCount: Int) -> Unit,
+    onProgressChanged: (bookId: String, pageIndex: Int, pageCount: Int, immediate: Boolean) -> Unit,
     onMetadataLoaded: (
         bookId: String,
         pageCount: Int,
         chapters: List<ComicChapter>,
         metaSeries: String?,
         metaNumber: String?,
+        metaVolume: String?,
         isMangaHint: Boolean
     ) -> Unit,
     modifier: Modifier = Modifier
@@ -129,23 +125,35 @@ fun ReaderScreen(
     val context = LocalContext.current
     val palette = LocalGlassPalette.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-
     val bitmapCache = remember(book.id) { PageBitmapCache() }
 
     var reader by remember(book.id) { mutableStateOf<ComicBookReader?>(null) }
+    val pageLoader = remember(book.id, reader) {
+        reader?.let { PriorityPageLoader(book.id, it, bitmapCache) }
+    }
     var loadError by remember(book.id) { mutableStateOf<String?>(null) }
     var isLoading by remember(book.id) { mutableStateOf(true) }
     var pageCount by remember(book.id) { mutableIntStateOf(book.pageCount) }
     var chapters by remember(book.id) { mutableStateOf(book.chapters) }
-    var currentPage by remember(book.id) { mutableIntStateOf(book.currentPage.coerceAtLeast(0)) }
-    var hudVisible by remember { mutableStateOf(true) }
-    var sliderDragPage by remember { mutableStateOf<Float?>(null) }
+    val currentPageState = remember(book.id) { mutableIntStateOf(book.currentPage.coerceAtLeast(0)) }
+    val hudVisibleState = remember { mutableStateOf(true) }
+    val sliderDragPageState = remember { mutableStateOf<Float?>(null) }
 
-    // Safe back handling to persist current page & return to library
+    // Measured width without BoxWithConstraints subcomposition overhead
+    var measuredWidthPx by remember { mutableIntStateOf(0) }
+    val fallbackWidthPx = remember(density, context) {
+        context.resources.displayMetrics.widthPixels.coerceIn(480, 1600)
+    }
+    // Quantize width to 64px buckets so tiny inset changes never invalidate the bitmap cache
+    val targetWidthPx = remember(measuredWidthPx, fallbackWidthPx) {
+        val raw = if (measuredWidthPx > 0) measuredWidthPx else fallbackWidthPx
+        (((raw + 31) / 64) * 64).coerceIn(480, 1600)
+    }
+
+    // Safe back handling to flush current page immediately & return to library
     BackHandler {
         if (pageCount > 0) {
-            onProgressChanged(book.id, currentPage.coerceIn(0, pageCount - 1), pageCount)
+            onProgressChanged(book.id, currentPageState.intValue.coerceIn(0, pageCount - 1), pageCount, true)
         }
         onBack()
     }
@@ -166,7 +174,7 @@ fun ReaderScreen(
                 chapters = instance.chapters
             }
             if (instance.pageCount > 0) {
-                currentPage = currentPage.coerceIn(0, instance.pageCount - 1)
+                currentPageState.intValue = currentPageState.intValue.coerceIn(0, instance.pageCount - 1)
             } else {
                 loadError = "No readable pages found inside this file."
             }
@@ -176,6 +184,7 @@ fun ReaderScreen(
                 instance.chapters,
                 instance.metadata?.series,
                 instance.metadata?.number,
+                instance.metadata?.volume,
                 instance.metadata?.isMangaRtl ?: false
             )
             isLoading = false
@@ -185,10 +194,21 @@ fun ReaderScreen(
         }
     }
 
+    // Start fast header-only aspect ratio pre-scan once the book is opened
+    LaunchedEffect(pageLoader) {
+        pageLoader?.startAspectRatioScan()
+    }
+
+    DisposableEffect(book.id, pageLoader) {
+        onDispose {
+            pageLoader?.dispose()
+        }
+    }
+
     DisposableEffect(book.id) {
         onDispose {
             if (pageCount > 0) {
-                onProgressChanged(book.id, currentPage.coerceIn(0, pageCount - 1), pageCount)
+                onProgressChanged(book.id, currentPageState.intValue.coerceIn(0, pageCount - 1), pageCount, true)
             }
             reader?.close()
             reader = null
@@ -196,58 +216,43 @@ fun ReaderScreen(
         }
     }
 
-    val canvasBg = when (settings.themeMode) {
-        AppThemeMode.AMOLED -> Color.Black
-        AppThemeMode.DARK -> Color(0xFF06080E)
-        AppThemeMode.LIGHT -> Color(0xFFE7ECF3)
-    }
-
-    val displayPageIndex = sliderDragPage?.roundToInt()?.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-        ?: currentPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-
-    val progressFraction = if (pageCount <= 1) {
-        if (pageCount == 1) 1f else 0f
-    } else {
-        (displayPageIndex.toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
-    }
-
-    val percent = (progressFraction * 100f).roundToInt()
-    val pagesLeft = (pageCount - (displayPageIndex + 1)).coerceAtLeast(0)
-    val chapterInfo = remember(chapters, displayPageIndex) {
-        if (chapters.size <= 1) null
-        else {
-            val idx = chapters.indexOfLast { displayPageIndex >= it.startPageIndex }.coerceAtLeast(0)
-            Triple(idx + 1, chapters.size, chapters[idx].title)
+    val canvasBg = remember(settings.themeMode) {
+        when (settings.themeMode) {
+            AppThemeMode.AMOLED -> Color.Black
+            AppThemeMode.DARK -> Color(0xFF06080E)
+            AppThemeMode.LIGHT -> Color(0xFFE7ECF3)
         }
     }
 
-    BoxWithConstraints(
+    val onPageUpdated: (Int) -> Unit = remember(book.id, pageCount, onProgressChanged) {
+        { idx ->
+            val safeIdx = idx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            if (currentPageState.intValue != safeIdx) {
+                currentPageState.intValue = safeIdx
+                onProgressChanged(book.id, safeIdx, pageCount, false)
+            }
+        }
+    }
+
+    val onBackAndFlush: () -> Unit = remember(book.id, pageCount, onProgressChanged, onBack) {
+        {
+            if (pageCount > 0) {
+                onProgressChanged(book.id, currentPageState.intValue.coerceIn(0, pageCount - 1), pageCount, true)
+            }
+            onBack()
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(canvasBg)
-    ) {
-        val targetWidthPx = with(density) {
-            maxWidth.toPx().roundToInt().coerceIn(480, 1800)
-        }
-
-        // Prefetch current + next 2 pages smoothly in background
-        LaunchedEffect(reader, currentPage, targetWidthPx, pageCount) {
-            val activeReader = reader ?: return@LaunchedEffect
-            if (pageCount <= 0) return@LaunchedEffect
-            withContext(Dispatchers.IO) {
-                val prefetchIndices = listOf(currentPage, currentPage + 1, currentPage + 2, currentPage - 1)
-                prefetchIndices.forEach { idx ->
-                    if (idx in 0 until pageCount && bitmapCache.get(book.id, idx, targetWidthPx) == null) {
-                        runCatching {
-                            activeReader.decodePage(idx, targetWidthPx)
-                        }.getOrNull()?.let { bmp ->
-                            bitmapCache.put(book.id, idx, targetWidthPx, bmp)
-                        }
-                    }
+            .onSizeChanged { sz ->
+                if (sz.width > 0 && sz.width != measuredWidthPx) {
+                    measuredWidthPx = sz.width
                 }
             }
-        }
-
+    ) {
         when {
             isLoading -> {
                 Column(
@@ -308,31 +313,26 @@ fun ReaderScreen(
                 }
             }
 
-            reader != null && pageCount > 0 -> {
-                val activeReader = reader!!
+            pageLoader != null && pageCount > 0 -> {
+                val activeLoader = pageLoader
+                val initialPage = remember(book.id) { currentPageState.intValue }
 
-                // Dual-mode content surface with smooth multi-touch-only pinch zoom + double-tap 1x<->2x
                 ZoomableReaderContainer(
                     onSingleTap = { normalizedX ->
                         if (settings.readerMode == ReaderMode.PAGED) {
-                            // Left/Right/Center tap zones for Paged mode
                             when {
                                 normalizedX < 0.28f -> {
                                     val delta = if (settings.mangaRtl) 1 else -1
-                                    val next = (currentPage + delta).coerceIn(0, pageCount - 1)
-                                    currentPage = next
-                                    onProgressChanged(book.id, next, pageCount)
+                                    onPageUpdated(currentPageState.intValue + delta)
                                 }
                                 normalizedX > 0.72f -> {
                                     val delta = if (settings.mangaRtl) -1 else 1
-                                    val next = (currentPage + delta).coerceIn(0, pageCount - 1)
-                                    currentPage = next
-                                    onProgressChanged(book.id, next, pageCount)
+                                    onPageUpdated(currentPageState.intValue + delta)
                                 }
-                                else -> hudVisible = !hudVisible
+                                else -> hudVisibleState.value = !hudVisibleState.value
                             }
                         } else {
-                            hudVisible = !hudVisible
+                            hudVisibleState.value = !hudVisibleState.value
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -340,42 +340,97 @@ fun ReaderScreen(
                     if (settings.readerMode == ReaderMode.VERTICAL) {
                         VerticalContinuousStrip(
                             bookId = book.id,
-                            reader = activeReader,
-                            bitmapCache = bitmapCache,
+                            pageLoader = activeLoader,
                             pageCount = pageCount,
-                            initialPage = currentPage,
+                            initialPage = initialPage,
                             targetWidthPx = targetWidthPx,
-                            onCurrentPageChanged = { idx ->
-                                currentPage = idx
-                                onProgressChanged(book.id, idx, pageCount)
-                            },
+                            onCurrentPageChanged = onPageUpdated,
                             onBackToLibrary = {
-                                onProgressChanged(book.id, (pageCount - 1).coerceAtLeast(0), pageCount)
+                                onProgressChanged(book.id, (pageCount - 1).coerceAtLeast(0), pageCount, true)
                                 onBack()
                             },
-                            onJumpToPageRequest = sliderDragPage?.roundToInt(),
-                            onJumpHandled = { sliderDragPage = null }
+                            jumpToPageState = sliderDragPageState
                         )
                     } else {
                         PagedComicReader(
                             bookId = book.id,
-                            reader = activeReader,
-                            bitmapCache = bitmapCache,
+                            pageLoader = activeLoader,
                             pageCount = pageCount,
-                            currentPage = currentPage,
+                            currentPageState = currentPageState,
                             mangaRtl = settings.mangaRtl,
                             targetWidthPx = targetWidthPx,
-                            onCurrentPageChanged = { idx ->
-                                currentPage = idx
-                                onProgressChanged(book.id, idx, pageCount)
-                            }
+                            onCurrentPageChanged = onPageUpdated
                         )
                     }
                 }
             }
         }
 
-        // Toggleable ultra-thin 2dp progress line at the very bottom edge when HUD is hidden
+        // Isolated HUD overlay leaf scope so page-index ticks never recompose the comic list/pager
+        ReaderHudOverlay(
+            book = book,
+            settings = settings,
+            pageCount = pageCount,
+            chapters = chapters,
+            currentPageState = currentPageState,
+            hudVisibleState = hudVisibleState,
+            sliderDragPageState = sliderDragPageState,
+            onBack = onBackAndFlush,
+            onToggleReaderMode = onToggleReaderMode,
+            onToggleMangaRtl = onToggleMangaRtl,
+            onScrubberCommitted = { target ->
+                onPageUpdated(target)
+                if (settings.readerMode == ReaderMode.PAGED) {
+                    sliderDragPageState.value = null
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReaderHudOverlay(
+    book: ComicBook,
+    settings: AppSettings,
+    pageCount: Int,
+    chapters: List<ComicChapter>,
+    currentPageState: androidx.compose.runtime.MutableIntState,
+    hudVisibleState: androidx.compose.runtime.MutableState<Boolean>,
+    sliderDragPageState: androidx.compose.runtime.MutableState<Float?>,
+    onBack: () -> Unit,
+    onToggleReaderMode: (ReaderMode) -> Unit,
+    onToggleMangaRtl: (Boolean) -> Unit,
+    onScrubberCommitted: (Int) -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    val hudVisible = hudVisibleState.value
+    val currentPage = currentPageState.intValue
+    val sliderDragPage = sliderDragPageState.value
+
+    val displayPageIndex = sliderDragPage?.roundToInt()?.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        ?: currentPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+
+    val progressFraction = if (pageCount <= 1) {
+        if (pageCount == 1) 1f else 0f
+    } else {
+        (displayPageIndex.toFloat() / (pageCount - 1).toFloat()).coerceIn(0f, 1f)
+    }
+
+    val percent = (progressFraction * 100f).roundToInt()
+    val pagesLeft = (pageCount - (displayPageIndex + 1)).coerceAtLeast(0)
+    val chapterInfo = remember(chapters, displayPageIndex) {
+        if (chapters.size <= 1) null
+        else {
+            val idx = chapters.indexOfLast { displayPageIndex >= it.startPageIndex }.coerceAtLeast(0)
+            Triple(idx + 1, chapters.size, chapters[idx].title)
+        }
+    }
+    val progressBrush = remember(palette) {
+        Brush.horizontalGradient(listOf(palette.accent, palette.secondaryAccent))
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Toggleable ultra-thin 2dp progress line when HUD is hidden
         if (!hudVisible && settings.showThinProgressLine && pageCount > 0) {
             Box(
                 modifier = Modifier
@@ -390,11 +445,7 @@ fun ReaderScreen(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(progressFraction.coerceAtLeast(0.01f))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(palette.accent, palette.secondaryAccent)
-                            )
-                        )
+                        .background(progressBrush)
                 )
             }
         }
@@ -422,12 +473,7 @@ fun ReaderScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = {
-                            if (pageCount > 0) {
-                                onProgressChanged(book.id, currentPage.coerceIn(0, pageCount - 1), pageCount)
-                            }
-                            onBack()
-                        },
+                        onClick = onBack,
                         modifier = Modifier.testTag("reader_back_button")
                     ) {
                         Icon(
@@ -461,17 +507,17 @@ fun ReaderScreen(
                         )
                     }
 
-                    // RTL quick toggle when in Paged mode
                     if (settings.readerMode == ReaderMode.PAGED) {
+                        val rtlShape = remember { RoundedCornerShape(16.dp) }
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(rtlShape)
                                 .background(if (settings.mangaRtl) palette.accentSoft else Color.Transparent)
                                 .border(
                                     1.dp,
                                     if (settings.mangaRtl) palette.accent else palette.glassBorderSubtle,
-                                    RoundedCornerShape(16.dp)
+                                    rtlShape
                                 )
                                 .clickable(role = Role.Switch) { onToggleMangaRtl(!settings.mangaRtl) }
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -498,11 +544,11 @@ fun ReaderScreen(
                         Spacer(Modifier.width(4.dp))
                     }
 
-                    // Instant Vertical Continuous <-> Paged Toggle Pill
+                    val modeShape = remember { RoundedCornerShape(18.dp) }
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(modeShape)
                             .background(palette.accent)
                             .clickable(role = Role.Button) {
                                 val next = if (settings.readerMode == ReaderMode.VERTICAL) {
@@ -541,7 +587,7 @@ fun ReaderScreen(
             }
         }
 
-        // Bottom Floating Glass HUD with interactive scrubber slider & live page/chapter counters
+        // Bottom Floating Glass HUD with interactive scrubber slider
         AnimatedVisibility(
             visible = hudVisible && pageCount > 0,
             enter = fadeIn() + slideInVertically { it },
@@ -602,15 +648,11 @@ fun ReaderScreen(
                         Slider(
                             value = sliderDragPage ?: currentPage.toFloat(),
                             onValueChange = { value ->
-                                sliderDragPage = value
+                                sliderDragPageState.value = value
                             },
                             onValueChangeFinished = {
-                                val target = sliderDragPage?.roundToInt()?.coerceIn(0, pageCount - 1) ?: currentPage
-                                currentPage = target
-                                onProgressChanged(book.id, target, pageCount)
-                                if (settings.readerMode == ReaderMode.PAGED) {
-                                    sliderDragPage = null
-                                }
+                                val target = sliderDragPageState.value?.roundToInt()?.coerceIn(0, pageCount - 1) ?: currentPage
+                                onScrubberCommitted(target)
                             },
                             valueRange = 0f..(pageCount - 1).toFloat(),
                             colors = SliderDefaults.colors(
@@ -632,44 +674,56 @@ fun ReaderScreen(
 @Composable
 private fun VerticalContinuousStrip(
     bookId: String,
-    reader: ComicBookReader,
-    bitmapCache: PageBitmapCache,
+    pageLoader: PriorityPageLoader,
     pageCount: Int,
     initialPage: Int,
     targetWidthPx: Int,
     onCurrentPageChanged: (Int) -> Unit,
     onBackToLibrary: () -> Unit,
-    onJumpToPageRequest: Int?,
-    onJumpHandled: () -> Unit
+    jumpToPageState: androidx.compose.runtime.MutableState<Float?>
 ) {
     val palette = LocalGlassPalette.current
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPage.coerceIn(0, pageCount - 1))
 
-    // Handle interactive scrubber jump in Vertical Continuous mode
-    LaunchedEffect(onJumpToPageRequest) {
-        if (onJumpToPageRequest != null) {
-            listState.scrollToItem(onJumpToPageRequest.coerceIn(0, pageCount - 1))
-            onJumpHandled()
+    // Handle interactive scrubber jump isolated from the rest of the reader
+    val pendingJump = jumpToPageState.value?.roundToInt()
+    LaunchedEffect(pendingJump) {
+        if (pendingJump != null) {
+            listState.scrollToItem(pendingJump.coerceIn(0, pageCount - 1))
+            jumpToPageState.value = null
         }
     }
 
-    // Track most visible page smoothly for HUD + progress persistence
-    LaunchedEffect(listState, pageCount) {
+    // Zero-allocation dominant page tracker + priority viewport cancellation/prefetch
+    LaunchedEffect(listState, pageLoader, pageCount, targetWidthPx) {
         snapshotFlow {
             val layoutInfo = listState.layoutInfo
             val visible = layoutInfo.visibleItemsInfo
-            if (visible.isEmpty()) 0
-            else {
+            if (visible.isEmpty()) {
+                0
+            } else {
                 val center = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
-                visible
-                    .filter { it.index < pageCount }
-                    .minByOrNull { kotlin.math.abs((it.offset + it.size / 2) - center) }
-                    ?.index ?: listState.firstVisibleItemIndex.coerceAtMost(pageCount - 1)
+                var bestIdx = -1
+                var bestDist = Int.MAX_VALUE
+                for (i in visible.indices) {
+                    val info = visible[i]
+                    if (info.index < pageCount) {
+                        val itemCenter = info.offset + info.size / 2
+                        val dist = abs(itemCenter - center)
+                        if (dist < bestDist) {
+                            bestDist = dist
+                            bestIdx = info.index
+                        }
+                    }
+                }
+                if (bestIdx >= 0) bestIdx else listState.firstVisibleItemIndex.coerceAtMost(pageCount - 1)
             }
         }
             .distinctUntilChanged()
             .collect { idx ->
-                onCurrentPageChanged(idx.coerceIn(0, pageCount - 1))
+                val safeIdx = idx.coerceIn(0, pageCount - 1)
+                pageLoader.updateViewport(safeIdx, pageCount, targetWidthPx)
+                onCurrentPageChanged(safeIdx)
             }
     }
 
@@ -687,8 +741,7 @@ private fun VerticalContinuousStrip(
         ) { pageIndex ->
             ComicPageItem(
                 bookId = bookId,
-                reader = reader,
-                bitmapCache = bitmapCache,
+                pageLoader = pageLoader,
                 pageIndex = pageIndex,
                 pageCount = pageCount,
                 targetWidthPx = targetWidthPx,
@@ -698,7 +751,7 @@ private fun VerticalContinuousStrip(
         }
 
         // Strict end-of-book boundary — never auto-jump into the next book
-        item(key = "end_of_book_card") {
+        item(key = "end_of_book_card", contentType = "end_card") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -766,31 +819,34 @@ private fun VerticalContinuousStrip(
 @Composable
 private fun PagedComicReader(
     bookId: String,
-    reader: ComicBookReader,
-    bitmapCache: PageBitmapCache,
+    pageLoader: PriorityPageLoader,
     pageCount: Int,
-    currentPage: Int,
+    currentPageState: androidx.compose.runtime.MutableIntState,
     mangaRtl: Boolean,
     targetWidthPx: Int,
     onCurrentPageChanged: (Int) -> Unit
 ) {
     val pagerState = rememberPagerState(
-        initialPage = currentPage.coerceIn(0, pageCount - 1),
+        initialPage = currentPageState.intValue.coerceIn(0, pageCount - 1),
         pageCount = { pageCount }
     )
 
     // Sync external scrubber or tap-zone page changes into pager
-    LaunchedEffect(currentPage) {
-        val target = currentPage.coerceIn(0, pageCount - 1)
+    val requestedPage = currentPageState.intValue
+    LaunchedEffect(requestedPage) {
+        val target = requestedPage.coerceIn(0, pageCount - 1)
         if (pagerState.currentPage != target && !pagerState.isScrollInProgress) {
             pagerState.animateScrollToPage(target)
         }
     }
 
-    LaunchedEffect(pagerState) {
+    LaunchedEffect(pagerState, pageLoader, pageCount, targetWidthPx) {
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
-            .collect { page -> onCurrentPageChanged(page) }
+            .collect { page ->
+                pageLoader.updateViewport(page, pageCount, targetWidthPx)
+                onCurrentPageChanged(page)
+            }
     }
 
     HorizontalPager(
@@ -807,8 +863,7 @@ private fun PagedComicReader(
         ) {
             ComicPageItem(
                 bookId = bookId,
-                reader = reader,
-                bitmapCache = bitmapCache,
+                pageLoader = pageLoader,
                 pageIndex = pageIndex,
                 pageCount = pageCount,
                 targetWidthPx = targetWidthPx,
@@ -822,8 +877,7 @@ private fun PagedComicReader(
 @Composable
 private fun ComicPageItem(
     bookId: String,
-    reader: ComicBookReader,
-    bitmapCache: PageBitmapCache,
+    pageLoader: PriorityPageLoader,
     pageIndex: Int,
     pageCount: Int,
     targetWidthPx: Int,
@@ -831,36 +885,34 @@ private fun ComicPageItem(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
-    val cachedImmediate = remember(bookId, pageIndex, targetWidthPx) {
-        bitmapCache.get(bookId, pageIndex, targetWidthPx)
+    val cachedImmediate = remember(bookId, pageIndex, targetWidthPx, pageLoader) {
+        pageLoader.getCached(pageIndex, targetWidthPx)
     }
 
-    val bitmapState by produceState<Bitmap?>(
+    val pageState by produceState<PageBitmapCache.CachedPage?>(
         initialValue = cachedImmediate,
-        key1 = bookId,
+        key1 = pageLoader,
         key2 = pageIndex,
         key3 = targetWidthPx
     ) {
         if (value == null) {
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching { reader.decodePage(pageIndex, targetWidthPx) }.getOrNull()
-            }
+            val loaded = pageLoader.loadPage(pageIndex, targetWidthPx)
             if (loaded != null) {
-                bitmapCache.put(bookId, pageIndex, targetWidthPx, loaded)
                 value = loaded
             }
         }
     }
 
-    val bmp = bitmapState
-    if (bmp != null && !bmp.isRecycled) {
-        val ratio = (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.25f, 3.0f)
+    val cached = pageState
+    val lockedRatio = pageLoader.aspectRatios[pageIndex] ?: 0.70f
+
+    if (cached != null && !cached.bitmap.isRecycled) {
         Image(
-            bitmap = bmp.asImageBitmap(),
+            bitmap = cached.imageBitmap,
             contentDescription = stringResource(R.string.cd_reader_page, pageIndex + 1, pageCount),
             contentScale = contentScale,
             modifier = if (contentScale == ContentScale.FillWidth) {
-                modifier.aspectRatio(ratio)
+                modifier.aspectRatio(cached.aspectRatio)
             } else {
                 modifier
             }
@@ -868,7 +920,7 @@ private fun ComicPageItem(
     } else {
         Box(
             modifier = modifier
-                .aspectRatio(0.70f)
+                .aspectRatio(lockedRatio)
                 .background(palette.backgroundGradientEnd.copy(alpha = 0.55f)),
             contentAlignment = Alignment.Center
         ) {
@@ -892,11 +944,10 @@ private fun ComicPageItem(
 }
 
 /**
- * Multi-touch-safe zoom container:
- * - Single-finger scrolls pass through untouched when zoom == 1x so LazyColumn vertical continuous
- *   scrolling and HorizontalPager swipes never glitch!
- * - Intercepts pinch-to-zoom ONLY when >= 2 pointers are active, and pans when zoomed in (> 1.01x).
- * - Double-tap smoothly toggles zoom between 1x and 2x.
+ * Multi-touch-safe zoom container with zero subcomposition overhead:
+ * - Single-finger scrolls pass straight through untouched when zoom == 1x so LazyColumn vertical
+ *   continuous scrolling and HorizontalPager swipes stay buttery at 60/120 FPS.
+ * - Zoom/pan reads happen ONLY inside graphicsLayer (render thread) so pages never recompose!
  */
 @Composable
 private fun ZoomableReaderContainer(
@@ -904,15 +955,15 @@ private fun ZoomableReaderContainer(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val animatedScale by animateFloatAsState(
-        targetValue = scale,
+    val scaleState = remember { mutableFloatStateOf(1f) }
+    val offsetState = remember { mutableStateOf(Offset.Zero) }
+    val animatedScaleState = animateFloatAsState(
+        targetValue = scaleState.floatValue,
         animationSpec = spring(stiffness = 400f),
         label = "reader_zoom_scale"
     )
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .pointerInput(Unit) {
                 detectTapGestures(
@@ -921,14 +972,14 @@ private fun ZoomableReaderContainer(
                         onSingleTap(normX)
                     },
                     onDoubleTap = { tapOffset ->
-                        if (scale > 1.1f) {
-                            scale = 1f
-                            offset = Offset.Zero
+                        if (scaleState.floatValue > 1.1f) {
+                            scaleState.floatValue = 1f
+                            offsetState.value = Offset.Zero
                         } else {
-                            scale = 2f
+                            scaleState.floatValue = 2f
                             val cx = size.width / 2f
                             val cy = size.height / 2f
-                            offset = Offset(
+                            offsetState.value = Offset(
                                 x = (cx - tapOffset.x).coerceIn(-cx * 0.8f, cx * 0.8f),
                                 y = (cy - tapOffset.y).coerceIn(-cy * 0.8f, cy * 0.8f)
                             )
@@ -941,41 +992,48 @@ private fun ZoomableReaderContainer(
                     awaitFirstDown(requireUnconsumed = false)
                     do {
                         val event = awaitPointerEvent()
+                        // Fast path: ignore single-finger drag moves completely when unzoomed
+                        if (event.changes.size == 1 && scaleState.floatValue <= 1.01f) {
+                            continue
+                        }
                         val pressedCount = event.changes.count { it.pressed }
-
-                        // Only intercept zoom/pan when >= 2 fingers OR already zoomed in
-                        if (pressedCount >= 2 || scale > 1.01f) {
+                        if (pressedCount >= 2 || scaleState.floatValue > 1.01f) {
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
-                            val newScale = (scale * zoomChange).coerceIn(1f, 3.5f)
-                            scale = newScale
+                            val newScale = (scaleState.floatValue * zoomChange).coerceIn(1f, 3.5f)
+                            scaleState.floatValue = newScale
                             if (newScale > 1.01f) {
                                 val maxX = (size.width * (newScale - 1f)) / 2f
                                 val maxY = (size.height * (newScale - 1f)) / 2f
-                                offset = Offset(
-                                    x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
-                                    y = (offset.y + panChange.y).coerceIn(-maxY, maxY)
+                                val cur = offsetState.value
+                                offsetState.value = Offset(
+                                    x = (cur.x + panChange.x).coerceIn(-maxX, maxX),
+                                    y = (cur.y + panChange.y).coerceIn(-maxY, maxY)
                                 )
                                 event.changes.forEach { it.consume() }
                             } else {
-                                offset = Offset.Zero
+                                offsetState.value = Offset.Zero
                             }
                         }
                     } while (event.changes.any { it.pressed })
                 }
             }
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = animatedScale
-                    scaleY = animatedScale
-                    translationX = offset.x
-                    translationY = offset.y
+            .graphicsLayer {
+                val s = animatedScaleState.value
+                val off = offsetState.value
+                if (s != 1f || off != Offset.Zero) {
+                    scaleX = s
+                    scaleY = s
+                    translationX = off.x
+                    translationY = off.y
+                } else {
+                    scaleX = 1f
+                    scaleY = 1f
+                    translationX = 0f
+                    translationY = 0f
                 }
-        ) {
-            content()
-        }
+            }
+    ) {
+        content()
     }
 }

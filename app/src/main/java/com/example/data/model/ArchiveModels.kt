@@ -35,6 +35,7 @@ data class ComicChapter(
 data class ComicMetadata(
     val series: String? = null,
     val number: String? = null,
+    val volume: String? = null,
     val title: String? = null,
     val writer: String? = null,
     val isMangaRtl: Boolean? = null
@@ -56,9 +57,13 @@ data class ComicBook(
     val seriesClusterDisplay: String = "",
     val isDerivative: Boolean = false,
     val derivativeTag: String? = null,
+    val seriesTier: Int = 0,
+    val sortKey: String = "",
+    val yearHint: Int? = null,
     val sequenceNumbers: List<Double> = emptyList(),
     val metadataSeries: String? = null,
     val metadataNumber: String? = null,
+    val metadataVolume: String? = null,
     val chapters: List<ComicChapter> = emptyList(),
     val currentPage: Int = 0,
     val lastReadAtMs: Long = 0L,
@@ -96,6 +101,8 @@ data class AppSettings(
     val mangaRtl: Boolean = false,
     val showThinProgressLine: Boolean = true,
     val smartSeriesSorting: Boolean = true,
+    val ignoreLeadingArticles: Boolean = true,
+    val sortAscending: Boolean = true,
     val gridColumns: Int = 2
 )
 

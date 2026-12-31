@@ -30,6 +30,11 @@
     <string name="settings_grid_columns_title">Shelf Columns</string>
     <string name="settings_smart_sort_title">Smart Series Clustering</string>
     <string name="settings_smart_sort_desc">Keep spin-offs &amp; parodies beside their main series</string>
+    <string name="settings_ignore_articles_title">Ignore \"The / A / An\"</string>
+    <string name="settings_ignore_articles_desc">Sort \"The Boys\" under B instead of T</string>
+    <string name="settings_sort_order_title">Sort Order</string>
+    <string name="settings_sort_asc">A → Z</string>
+    <string name="settings_sort_desc">Z → A</string>
     <string name="settings_clear_cache_title">Rebuild Cover Cache</string>
     <string name="settings_clear_cache_desc">Re-extract 420px WebP thumbnails on next scan</string>
     <string name="cd_neko_logo">Neko Reader logo</string>

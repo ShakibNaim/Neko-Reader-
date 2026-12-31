@@ -60,9 +60,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         settingsStore.settingsFlow
     ) { (books, folders, scan), (query, format, toast, initialized), settings ->
         val ordered = if (settings.smartSeriesSorting) {
-            SmartSeriesEngine.clusterAndSort(books)
+            SmartSeriesEngine.sortSmart(
+                books = books,
+                ignoreArticles = settings.ignoreLeadingArticles,
+                ascending = settings.sortAscending
+            )
         } else {
-            books.sortedWith { a, b -> SmartSeriesEngine.compareNaturalStrings(a.displayTitle, b.displayTitle) }
+            SmartSeriesEngine.sortAlphaNatural(
+                books = books,
+                ignoreArticles = settings.ignoreLeadingArticles,
+                ascending = settings.sortAscending
+            )
         }
 
         val q = query.trim().lowercase()
@@ -168,6 +176,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { settingsStore.setSmartSeriesSorting(enabled) }
     }
 
+    fun setIgnoreLeadingArticles(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setIgnoreLeadingArticles(enabled) }
+    }
+
+    fun setSortAscending(ascending: Boolean) {
+        viewModelScope.launch { settingsStore.setSortAscending(ascending) }
+    }
+
     fun setGridColumns(columns: Int) {
         viewModelScope.launch { settingsStore.setGridColumns(columns) }
     }
@@ -177,20 +193,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeBook() {
+        val closingId = _activeBook.value?.id
         _activeBook.value = null
+        viewModelScope.launch {
+            repository.syncProgressIntoBooks(closingId)
+        }
     }
 
-    fun saveBookProgress(bookId: String, pageIndex: Int, pageCount: Int) {
+    fun saveBookProgress(bookId: String, pageIndex: Int, pageCount: Int, immediate: Boolean = false) {
         viewModelScope.launch {
-            repository.updateReadingProgress(bookId, pageIndex, pageCount)
-            val current = _activeBook.value
-            if (current != null && current.id == bookId) {
-                _activeBook.value = current.copy(
-                    currentPage = pageIndex,
-                    pageCount = if (pageCount > 0) pageCount else current.pageCount,
-                    lastReadAtMs = System.currentTimeMillis()
-                )
-            }
+            repository.updateReadingProgress(bookId, pageIndex, pageCount, immediate = immediate)
         }
     }
 
@@ -200,6 +212,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         chapters: List<ComicChapter>,
         metaSeries: String?,
         metaNumber: String?,
+        metaVolume: String? = null,
         isMangaHint: Boolean
     ) {
         viewModelScope.launch {
@@ -209,6 +222,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 chapters = chapters,
                 metaSeries = metaSeries,
                 metaNumber = metaNumber,
+                metaVolume = metaVolume,
                 isMangaHint = isMangaHint
             )
             val current = _activeBook.value
@@ -218,6 +232,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     chapters = if (chapters.isNotEmpty()) chapters else current.chapters,
                     metadataSeries = metaSeries ?: current.metadataSeries,
                     metadataNumber = metaNumber ?: current.metadataNumber,
+                    metadataVolume = metaVolume ?: current.metadataVolume,
                     isMangaHint = isMangaHint || current.isMangaHint
                 )
             }

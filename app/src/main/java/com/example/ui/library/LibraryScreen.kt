@@ -1,8 +1,7 @@
 package com.example.ui.library
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -11,10 +10,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -34,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,14 +64,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -83,6 +94,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.data.model.BookFormat
 import com.example.data.model.ComicBook
@@ -94,6 +107,16 @@ import com.example.ui.components.NekoBrandMark
 import com.example.ui.theme.LocalGlassPalette
 import java.io.File
 import kotlin.math.roundToInt
+
+private val CoverCardShape = RoundedCornerShape(20.dp)
+private val CoverBadgeShape = RoundedCornerShape(8.dp)
+private val FilterChipShape = RoundedCornerShape(22.dp)
+private val ContinueThumbShape = RoundedCornerShape(12.dp)
+private val VignetteStopTop = Color.Transparent
+private val VignetteStopBottom = Color(0x99000000)
+private val ProgressTrackOverlay = Color(0x55000000)
+private val BadgeBorderLight = Color(0x33FFFFFF)
+private val DoneBadgeBg = Color(0xB8090C14)
 
 @Composable
 fun LibraryScreen(
@@ -109,21 +132,41 @@ fun LibraryScreen(
 ) {
     val palette = LocalGlassPalette.current
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val gridState = rememberLazyGridState()
+
+    var measuredWidthPx by remember { mutableIntStateOf(0) }
+    val widthPx = if (measuredWidthPx > 0) measuredWidthPx else context.resources.displayMetrics.widthPixels
+    val availableWidthDp = with(density) { widthPx.toDp() }
+    val isExpanded = availableWidthDp >= 600.dp
+    val columns = when {
+        availableWidthDp >= 900.dp -> (state.settings.gridColumns + 2).coerceAtMost(6)
+        availableWidthDp >= 600.dp -> (state.settings.gridColumns + 1).coerceAtMost(5)
+        else -> state.settings.gridColumns.coerceIn(2, 4)
+    }
+    val horizontalPad = if (isExpanded) 24.dp else 16.dp
+    // Exact column width bucket so dense 3-4 column grids decode smaller GPU textures
+    val coverDecodeWidthPx = remember(widthPx, columns, isExpanded) {
+        val contentPx = widthPx.coerceAtMost(with(density) { 1120.dp.roundToPx() })
+        val padPx = with(density) { (horizontalPad * 2 + 12.dp * (columns - 1)).roundToPx() }
+        val perCard = ((contentPx - padPx).coerceAtLeast(180) / columns)
+        val bucketed = ((perCard + 31) / 64) * 64
+        bucketed.coerceIn(220, 420)
+    }
+    val coverDecodeHeightPx = (coverDecodeWidthPx / 0.68f).roundToInt()
 
     AmbientGlassBackground(modifier = modifier) {
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .onSizeChanged { sz ->
+                    if (sz.width > 0 && sz.width != measuredWidthPx) {
+                        measuredWidthPx = sz.width
+                    }
+                }
         ) {
-            val isExpanded = maxWidth >= 600.dp
-            val columns = when {
-                maxWidth >= 900.dp -> (state.settings.gridColumns + 2).coerceAtMost(6)
-                maxWidth >= 600.dp -> (state.settings.gridColumns + 1).coerceAtMost(5)
-                else -> state.settings.gridColumns.coerceIn(2, 4)
-            }
-            val horizontalPad = if (isExpanded) 24.dp else 16.dp
-
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -385,6 +428,7 @@ fun LibraryScreen(
 
                     else -> {
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Fixed(columns),
                             modifier = Modifier
                                 .fillMaxSize()
@@ -401,10 +445,17 @@ fun LibraryScreen(
                             // Continue Reading glass banner
                             if (state.searchQuery.isBlank() && state.selectedFormat == null) {
                                 state.continueReadingBook?.let { current ->
-                                    item(span = { GridItemSpan(maxLineSpan) }, key = "continue_banner") {
+                                    item(
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        key = "continue_banner",
+                                        contentType = "continue_banner"
+                                    ) {
+                                        val bannerClick = remember(current.id, onBookClick) {
+                                            { onBookClick(current) }
+                                        }
                                         ContinueReadingBanner(
                                             book = current,
-                                            onClick = { onBookClick(current) }
+                                            onClick = bannerClick
                                         )
                                     }
                                 }
@@ -415,9 +466,14 @@ fun LibraryScreen(
                                 key = { it.id },
                                 contentType = { "comic_card" }
                             ) { book ->
+                                val cardClick = remember(book.id, onBookClick) {
+                                    { onBookClick(book) }
+                                }
                                 ComicBookCard(
                                     book = book,
-                                    onClick = { onBookClick(book) }
+                                    coverDecodeWidthPx = coverDecodeWidthPx,
+                                    coverDecodeHeightPx = coverDecodeHeightPx,
+                                    onClick = cardClick
                                 )
                             }
                         }
@@ -479,12 +535,23 @@ private fun ContinueReadingBanner(
                 modifier = Modifier
                     .width(56.dp)
                     .aspectRatio(0.68f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(ContinueThumbShape)
                     .background(palette.backgroundGradientEnd)
             ) {
                 if (book.coverPath != null) {
+                    val context = LocalContext.current
+                    val thumbRequest = remember(book.coverPath, book.lastModifiedMs) {
+                        ImageRequest.Builder(context)
+                            .data(File(book.coverPath))
+                            .size(160, 236)
+                            .precision(Precision.INEXACT)
+                            .bitmapConfig(Bitmap.Config.RGB_565)
+                            .crossfade(false)
+                            .memoryCacheKey("thumb_${book.id}_${book.lastModifiedMs}")
+                            .build()
+                    }
                     AsyncImage(
-                        model = File(book.coverPath),
+                        model = thumbRequest,
                         contentDescription = stringResource(R.string.cd_book_cover, book.displayTitle),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -567,51 +634,111 @@ private fun ContinueReadingBanner(
 @Composable
 private fun ComicBookCard(
     book: ComicBook,
+    coverDecodeWidthPx: Int,
+    coverDecodeHeightPx: Int,
     onClick: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
+    val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
+    val showProgress = book.isStarted && book.pageCount > 0
+    val progressFraction = if (showProgress) book.progressFraction.coerceAtLeast(0.04f) else 0f
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = palette.accent),
+                indication = null,
                 role = Role.Button,
                 onClick = onClick
             )
             .testTag("book_card_${book.id}")
     ) {
-        // 0.68 tankobon cover frame with rounded glass specular border
+        // Single-clip 0.68 tankobon cover frame: vignette, progress bar, and specular border
+        // are all rendered inside ONE cached drawWithCache pass for buttery 60/120 FPS flings.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.68f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(palette.glassFillTop, palette.backgroundGradientEnd)
+                .clip(CoverCardShape)
+                .background(palette.backgroundGradientEnd)
+                .indication(interactionSource, ripple(color = palette.accent))
+                .drawWithCache {
+                    val cornerPx = 20.dp.toPx()
+                    val strokePx = 1.dp.toPx()
+                    val vignetteH = 54.dp.toPx()
+                    val barH = 3.5.dp.toPx()
+                    val borderBrush = Brush.linearGradient(
+                        colors = listOf(palette.glassBorderTop, palette.glassBorderBottom)
                     )
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.linearGradient(
-                        listOf(palette.glassBorderTop, palette.glassBorderBottom)
-                    ),
-                    shape = RoundedCornerShape(20.dp)
-                )
+                    val vignetteBrush = Brush.verticalGradient(
+                        colors = listOf(VignetteStopTop, VignetteStopBottom),
+                        startY = size.height - vignetteH,
+                        endY = size.height
+                    )
+                    val progressBrush = Brush.horizontalGradient(
+                        colors = listOf(palette.accent, palette.secondaryAccent),
+                        startX = 0f,
+                        endX = size.width
+                    )
+                    val radius = CornerRadius(cornerPx, cornerPx)
+                    val strokeStyle = Stroke(width = strokePx)
+                    val halfStroke = strokePx / 2f
+
+                    onDrawWithContent {
+                        drawContent()
+
+                        // Subtle bottom vignette for crisp progress readability
+                        drawRect(
+                            brush = vignetteBrush,
+                            topLeft = Offset(0f, size.height - vignetteH),
+                            size = Size(size.width, vignetteH)
+                        )
+
+                        // Bottom reading progress strip
+                        if (showProgress) {
+                            drawRect(
+                                color = ProgressTrackOverlay,
+                                topLeft = Offset(0f, size.height - barH),
+                                size = Size(size.width, barH)
+                            )
+                            drawRect(
+                                brush = progressBrush,
+                                topLeft = Offset(0f, size.height - barH),
+                                size = Size(size.width * progressFraction, barH)
+                            )
+                        }
+
+                        // Specular 1dp glass border drawn on top of image edge
+                        drawRoundRect(
+                            brush = borderBrush,
+                            topLeft = Offset(halfStroke, halfStroke),
+                            size = Size(size.width - strokePx, size.height - strokePx),
+                            cornerRadius = radius,
+                            style = strokeStyle
+                        )
+                    }
+                }
         ) {
             if (book.coverPath != null) {
+                val coverRequest = remember(book.coverPath, book.lastModifiedMs, coverDecodeWidthPx) {
+                    ImageRequest.Builder(context)
+                        .data(File(book.coverPath))
+                        .size(coverDecodeWidthPx, coverDecodeHeightPx)
+                        .precision(Precision.INEXACT)
+                        .bitmapConfig(Bitmap.Config.RGB_565)
+                        .crossfade(false)
+                        .memoryCacheKey("cover_${book.id}_${book.lastModifiedMs}_$coverDecodeWidthPx")
+                        .build()
+                }
                 AsyncImage(
-                    model = File(book.coverPath),
+                    model = coverRequest,
                     contentDescription = stringResource(R.string.cd_book_cover, book.displayTitle),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Clean minimalist placeholder while WebP thumbnail extracts
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -634,102 +761,56 @@ private fun ComicBookCard(
                 }
             }
 
-            // Subtle bottom gradient vignette so progress bar stays ultra-crisp
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color(0x99000000))
-                        )
-                    )
-            )
-
-            // Format badge (top-left)
-            Box(
+            // Format badge (top-left) using pre-cached shape
+            Text(
+                text = book.format.extensionLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.badgeFormatText,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(8.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.badgeFormatBg)
-                    .border(0.75.dp, Color(0x33FFFFFF), RoundedCornerShape(8.dp))
+                    .background(palette.badgeFormatBg, CoverBadgeShape)
+                    .border(0.75.dp, BadgeBorderLight, CoverBadgeShape)
                     .padding(horizontal = 6.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = book.format.extensionLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.badgeFormatText
-                )
-            }
+            )
 
             // Subtle SPIN-OFF badge for derivative/parody books (top-right)
             if (book.isDerivative) {
-                Box(
+                Text(
+                    text = stringResource(R.string.badge_spinoff),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.badgeSpinOffText,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.badgeSpinOffBg)
-                        .border(0.75.dp, palette.badgeSpinOffBorder, RoundedCornerShape(8.dp))
+                        .background(palette.badgeSpinOffBg, CoverBadgeShape)
+                        .border(0.75.dp, palette.badgeSpinOffBorder, CoverBadgeShape)
                         .padding(horizontal = 6.dp, vertical = 3.dp)
                         .testTag("spinoff_badge")
-                ) {
-                    Text(
-                        text = stringResource(R.string.badge_spinoff),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.badgeSpinOffText
-                    )
-                }
+                )
             }
 
-            // Completed icon or subtle reading progress bar at bottom edge
+            // Completed pill (bottom-right)
             if (book.isCompleted) {
-                Box(
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB8090C14))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .background(DoneBadgeBg, CircleShape)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Finished",
-                            tint = palette.accent,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "DONE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-
-            if (book.isStarted && book.pageCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.5.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(Color(0x55000000))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(book.progressFraction.coerceAtLeast(0.04f))
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(palette.accent, palette.secondaryAccent)
-                                )
-                            )
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Finished",
+                        tint = palette.accent,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "DONE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White
                     )
                 }
             }
@@ -792,7 +873,6 @@ private fun FilterPillChip(
     testTag: String? = null
 ) {
     val palette = LocalGlassPalette.current
-    val shape = RoundedCornerShape(22.dp)
     val bgColor = if (selected) palette.pillSelectedBg else palette.glassFillTop
     val borderColor = if (selected) palette.pillSelectedBg else palette.glassBorderSubtle
     val textColor = if (selected) palette.pillSelectedText else palette.textSecondary
@@ -801,9 +881,9 @@ private fun FilterPillChip(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .clip(shape)
+            .clip(FilterChipShape)
             .background(bgColor)
-            .border(1.dp, borderColor, shape)
+            .border(1.dp, borderColor, FilterChipShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(color = palette.accent),

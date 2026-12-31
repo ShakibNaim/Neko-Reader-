@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_neko_launcher_src_1798646481345"
+        android:drawable="@drawable/ic_neko_wordmark_clean"
         android:gravity="center" />
 </layer-list>

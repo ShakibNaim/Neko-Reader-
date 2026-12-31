@@ -11,12 +11,17 @@ import com.example.data.model.LibraryFolder
 import com.example.data.model.ScanStatus
 import com.example.domain.SmartSeriesEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,6 +41,8 @@ class LibraryRepository(private val context: Context) {
 
     private val indexFile: File by lazy { File(context.filesDir, "neko_library_index.json") }
     private val ioMutex = Mutex()
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pendingPersistJob: Job? = null
 
     private val _books = MutableStateFlow<List<ComicBook>>(emptyList())
     val books: StateFlow<List<ComicBook>> = _books.asStateFlow()
@@ -138,6 +145,7 @@ class LibraryRepository(private val context: Context) {
                             coverPath = coverPath,
                             metadataSeries = obj.optString("metaSeries", "").ifBlank { null },
                             metadataNumber = obj.optString("metaNumber", "").ifBlank { null },
+                            metadataVolume = obj.optString("metaVolume", "").ifBlank { null },
                             chapters = chapters,
                             currentPage = progress?.currentPage ?: obj.optInt("currentPage", 0),
                             lastReadAtMs = progress?.lastReadAtMs ?: obj.optLong("lastReadAt", 0L),
@@ -225,6 +233,7 @@ class LibraryRepository(private val context: Context) {
                             ?: coverCacheManager.existingCoverPath(fresh.id, fresh.lastModifiedMs),
                         metadataSeries = prev.metadataSeries,
                         metadataNumber = prev.metadataNumber,
+                        metadataVolume = prev.metadataVolume,
                         chapters = prev.chapters,
                         currentPage = progress?.currentPage ?: prev.currentPage,
                         lastReadAtMs = progress?.lastReadAtMs ?: prev.lastReadAtMs,
@@ -295,6 +304,7 @@ class LibraryRepository(private val context: Context) {
                 chapters = if (info.chapters.isNotEmpty()) info.chapters else book.chapters,
                 metadataSeries = info.metadataSeries ?: book.metadataSeries,
                 metadataNumber = info.metadataNumber ?: book.metadataNumber,
+                metadataVolume = info.metadataVolume ?: book.metadataVolume,
                 isMangaHint = info.isMangaHint || book.isMangaHint
             )
         }
@@ -302,26 +312,70 @@ class LibraryRepository(private val context: Context) {
         persistIndex()
     }
 
-    suspend fun updateReadingProgress(bookId: String, pageIndex: Int, pageCount: Int) = withContext(Dispatchers.IO) {
+    suspend fun updateReadingProgress(
+        bookId: String,
+        pageIndex: Int,
+        pageCount: Int,
+        immediate: Boolean = false
+    ) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val safePage = pageIndex.coerceAtLeast(0)
+        val prev = readingProgressMap[bookId]
+        if (prev != null && prev.currentPage == safePage && prev.pageCount == pageCount && !immediate) {
+            return@withContext
+        }
         readingProgressMap[bookId] = ProgressEntry(
             currentPage = safePage,
             lastReadAtMs = now,
             pageCount = pageCount
         )
-        _books.value = _books.value.map { book ->
-            if (book.id == bookId) {
+        if (immediate) {
+            applyProgressMapToBooks(bookId)
+            pendingPersistJob?.cancel()
+            persistIndex()
+        } else {
+            // While actively reading, avoid re-emitting the entire library list and recomposing
+            // the homescreen underneath on every page tick; persist quietly after scroll settles.
+            scheduleDebouncedPersist()
+        }
+    }
+
+    suspend fun syncProgressIntoBooks(bookId: String? = null) = withContext(Dispatchers.IO) {
+        applyProgressMapToBooks(bookId)
+    }
+
+    private fun applyProgressMapToBooks(onlyBookId: String? = null) {
+        val currentBooks = _books.value
+        var changed = false
+        val updated = currentBooks.map { book ->
+            if (onlyBookId != null && book.id != onlyBookId) return@map book
+            val entry = readingProgressMap[book.id] ?: return@map book
+            val nextPageCount = if (entry.pageCount > 0) entry.pageCount else book.pageCount
+            if (book.currentPage != entry.currentPage ||
+                book.pageCount != nextPageCount ||
+                book.lastReadAtMs != entry.lastReadAtMs
+            ) {
+                changed = true
                 book.copy(
-                    currentPage = safePage,
-                    pageCount = if (pageCount > 0) pageCount else book.pageCount,
-                    lastReadAtMs = now
+                    currentPage = entry.currentPage,
+                    pageCount = nextPageCount,
+                    lastReadAtMs = entry.lastReadAtMs
                 )
             } else {
                 book
             }
         }
-        persistIndex()
+        if (changed) {
+            _books.value = updated
+        }
+    }
+
+    private fun scheduleDebouncedPersist() {
+        pendingPersistJob?.cancel()
+        pendingPersistJob = persistScope.launch {
+            delay(700L)
+            persistIndex()
+        }
     }
 
     suspend fun updateBookChaptersAndMetadata(
@@ -330,6 +384,7 @@ class LibraryRepository(private val context: Context) {
         chapters: List<ComicChapter>,
         metaSeries: String?,
         metaNumber: String?,
+        metaVolume: String? = null,
         isMangaHint: Boolean
     ) = withContext(Dispatchers.IO) {
         val updated = _books.value.map { book ->
@@ -339,6 +394,7 @@ class LibraryRepository(private val context: Context) {
                     chapters = if (chapters.isNotEmpty()) chapters else book.chapters,
                     metadataSeries = metaSeries ?: book.metadataSeries,
                     metadataNumber = metaNumber ?: book.metadataNumber,
+                    metadataVolume = metaVolume ?: book.metadataVolume,
                     isMangaHint = isMangaHint || book.isMangaHint
                 )
             } else {
@@ -501,6 +557,7 @@ class LibraryRepository(private val context: Context) {
                     put("coverPath", b.coverPath ?: "")
                     put("metaSeries", b.metadataSeries ?: "")
                     put("metaNumber", b.metadataNumber ?: "")
+                    put("metaVolume", b.metadataVolume ?: "")
                     put("chapters", chaptersJson)
                     put("currentPage", b.currentPage)
                     put("lastReadAt", b.lastReadAtMs)
